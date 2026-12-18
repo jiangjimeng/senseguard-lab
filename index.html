@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SenseGuard Lab — IoT anomaly & access audit</title>
+<style>body{font-family:system-ui;background:#0b1220;color:#e8eefc;margin:0;padding:24px}h1{margin:0}.sub{color:#9fb3d9}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}.card{background:#141e33;border:1px solid #26355a;border-radius:12px;padding:14px}
+.big{font-size:30px;font-weight:700}button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:9px 14px;margin:4px;cursor:pointer}
+button.alt{background:#334155}.crit{color:#f87171}.warn{color:#fbbf24}.ok{color:#34d399}li{margin:4px 0}canvas{background:#0f1830;border-radius:12px;width:100%}</style></head>
+<body><h1>🛡️ SenseGuard Lab</h1><p class="sub">STM32 / ESP8266 lab nodes → live anomaly detection + door-access audit. Deterministic engine, no cloud, no API key.</p>
+<div><button onclick="setScenario('normal')">Normal</button><button class="alt" onclick="setScenario('smoke')">🔥 Smoke spike</button>
+<button class="alt" onclick="setScenario('door')">🚪 Door forced</button><button class="alt" onclick="setScenario('heat')">🌡️ Overheat</button>
+<button class="alt" onclick="setScenario('dropout')">📴 Node dropout</button><button class="alt" onclick="exportCsv()">⬇ Export CSV log</button></div>
+<div class="grid">
+<div class="card">Health score<div class="big" id="score">100</div></div>
+<div class="card">Temperature °C<div class="big" id="temp">–</div></div>
+<div class="card">Humidity %<div class="big" id="hum">–</div></div>
+<div class="card">Smoke ppm<div class="big" id="smoke">–</div></div>
+<div class="card">Door<div class="big" id="door">closed</div></div>
+<div class="card">Node<div class="big" id="node" style="font-size:20px">lab-A (STM32)</div></div></div>
+<canvas id="chart" width="960" height="220"></canvas>
+<h3>Alert ledger</h3><ul id="alerts"><li class="ok">All clear — monitoring…</li></ul>
+<script>
+const LIMITS={temp:[5,32],humidity:[20,85],smoke:[0,300]};let scenario='normal',tick=0,rows=[],seed=42;
+const rnd=()=>(seed=(seed*1103515245+12345)%2147483648)/2147483648;
+function z(v,h){if(h.length<5)return 0;const m=h.reduce((a,b)=>a+b,0)/h.length,sd=Math.sqrt(h.reduce((a,b)=>a+(b-m)**2,0)/h.length)||1e-9;return(v-m)/sd}
+function evaluate(r,hist){const A=[];if(!r.online)return[{level:'critical',kind:'dropout',msg:r.node+' offline — no heartbeat'}];
+for(const k of['temp','humidity','smoke']){const[lo,hi]=LIMITS[k],v=r[k];
+if(v<lo||v>hi)A.push({level:v>hi*1.4?'critical':'warning',kind:k,msg:`${r.node} ${k}=${v} outside ${lo}–${hi}`});
+const zz=z(v,hist.filter(h=>h.online).map(h=>h[k]));if(Math.abs(zz)>=3.5)A.push({level:'warning',kind:k+'-spike',msg:`${r.node} ${k} spike z=${zz.toFixed(1)}`})}
+if(r.door==='forced')A.push({level:'critical',kind:'door',msg:r.node+' door forced without credential'});
+else if(r.door==='open'&&r.smoke>150)A.push({level:'warning',kind:'door-smoke',msg:r.node+' door open while smoke high'});return A}
+function setScenario(s){scenario=s;tick=0;rows=[];document.getElementById('alerts').innerHTML='<li class="ok">Scenario: '+s+'</li>'}
+function exportCsv(){const csv=['t,node,temp,humidity,smoke,door,online,alerts',...rows.map(r=>[r.t,r.node,r.temp,r.humidity,r.smoke,r.door,r.online,r.alerts.map(a=>a.kind).join('|')].join(','))].join('\n');
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='senseguard-log.csv';a.click()}
+function step(){const r={t:tick,node:'lab-A (STM32)',temp:+(23+rnd()*2).toFixed(1),humidity:Math.round(45+rnd()*10),smoke:Math.round(40+rnd()*30),door:'closed',online:true};
+if(scenario==='smoke'&&tick>=8)r.smoke=380+Math.round(rnd()*120);if(scenario==='door'&&tick>=8)r.door='forced';
+if(scenario==='dropout'&&tick>=8)r.online=false;if(scenario==='heat'&&tick>=8)r.temp=+(36+rnd()*3).toFixed(1);
+r.alerts=evaluate(r,rows);rows.push(r);tick++;
+const score=Math.max(0,100-r.alerts.reduce((s,a)=>s+(a.level==='critical'?25:10),0));
+scoreEl.textContent=score;scoreEl.className='big '+(score===100?'ok':score>=70?'warn':'crit');
+tempEl.textContent=r.online?r.temp:'—';humEl.textContent=r.online?r.humidity:'—';smokeEl.textContent=r.online?r.smoke:'—';doorEl.textContent=r.door;
+const ul=document.getElementById('alerts');
+for(const a of r.alerts){const li=document.createElement('li');li.className=a.level==='critical'?'crit':'warn';li.textContent=`[t=${r.t}] ${a.level.toUpperCase()} ${a.msg}`;ul.prepend(li)}
+while(ul.children.length>12)ul.lastChild.remove();draw()}
+const scoreEl=document.getElementById('score'),tempEl=document.getElementById('temp'),humEl=document.getElementById('hum'),smokeEl=document.getElementById('smoke'),doorEl=document.getElementById('door');
+function draw(){const c=document.getElementById('chart'),x=c.getContext('2d');x.clearRect(0,0,960,220);
+const line=(key,max,color)=>{x.strokeStyle=color;x.lineWidth=2;x.beginPath();rows.slice(-60).forEach((r,i)=>{const px=i*16,py=210-(r.online?r[key]:0)/max*190;i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke()};
+line('smoke',600,'#f87171');line('temp',45,'#38bdf8');line('humidity',100,'#34d399');
+x.fillStyle='#9fb3d9';x.font='14px system-ui';x.fillText('smoke ppm',10,18);x.fillStyle='#38bdf8';x.fillText('temp °C',110,18);x.fillStyle='#34d399';x.fillText('humidity %',190,18)}
+setInterval(step,700);step();
+</script></body></html>
